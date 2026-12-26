@@ -201,7 +201,7 @@ Response http_get(std::string url) {
         if (!c.open(host, port, res.error)) return res;
         if (https && !c.handshake(host, res.security, res.error)) return res;
         if (!c.write("GET " + safe + " HTTP/1.1\r\nHost: " + auth +
-                     "\r\nUser-Agent: Mozilla/4.0 (compatible; NTBrowser/0.1; Windows NT 4.0)"
+                     "\r\nUser-Agent: Mozilla/4.0 (compatible; NTBrowser/0.3; Windows NT 4.0)"
                      "\r\nAccept: text/html,*/*;q=0.8\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")) {
             res.error = "Failed to send request"; return res;
         }

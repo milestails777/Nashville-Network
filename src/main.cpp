@@ -17,6 +17,8 @@
 #define STBI_MAX_DIMENSIONS 4096
 #include "stb_image.h"
 #include "net.h"
+#include <memory>
+#include "js.h"
 
 using namespace litehtml;
 
@@ -57,9 +59,14 @@ public:
     int view_w = 800, view_h = 600;
     size_t image_bytes = 0;
     document::ptr doc;
+    std::unique_ptr<Script> script;
+    element::ptr script_target;
+    bool loaded = false;           // after loading, the UI thread must not touch the network
 
     Page() { dc = CreateCompatibleDC(NULL); }
     ~Page() {
+        script_target.reset();
+        script.reset();
         doc.reset();
         for (auto& i : images) if (i.second.color) DeleteObject(i.second.color);
         DeleteDC(dc);
@@ -153,7 +160,7 @@ public:
     }
     void load_image(const char* src, const char* baseurl, bool) override {
         std::string u = resource(src, baseurl);
-        if (images.count(u)) return;
+        if (loaded || images.count(u)) return;
         Image& img = images[u];
         if (images.size() > 64 || image_bytes > 24u * 1024 * 1024) return;
         Response r = http_get(u);
@@ -265,6 +272,11 @@ public:
         IntersectClipRect(paint_dc, r.left, r.top, r.right, r.bottom);
     }
     void del_clip() override { if (paint_dc) RestoreDC(paint_dc, -1); }
+    bool on_element_click(const element::ptr& el) override {
+        if (!script || !script->has_click(el)) return false;
+        script_target = el;        // run after litehtml has finished walking the tree
+        return true;
+    }
     void get_viewport(position& v) const override { v = position(0, 0, (float)view_w, (float)view_h); }
     element::ptr create_element(const char*, const string_map&, const std::shared_ptr<document>&) override { return nullptr; }
     void get_media_features(media_features& m) const override {
@@ -294,15 +306,60 @@ static std::string esc(const std::string& s) {
 
 struct Job { Page* page; HWND notify; };
 
+static const char SEARCH[] = "https://html.duckduckgo.com/html/?q=";
+
+static std::string url_encode(const std::string& s) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (isalnum(c) && c < 128) o += c;
+        else if (c == '-' || c == '_' || c == '.') o += c;
+        else if (c == ' ') o += '+';
+        else { char h[4]; wsprintfA(h, "%%%02X", c); o += h; }
+    }
+    return o;
+}
+static std::string url_decode(const std::string& s) {
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size() && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+            o += (char)strtol(s.substr(i + 1, 2).c_str(), NULL, 16); i += 2;
+        } else o += s[i];
+    }
+    return o;
+}
+// value of a query parameter, still encoded
+static std::string param(const std::string& url, const char* name) {
+    std::string key = std::string(name) + "=";
+    for (size_t p = url.find('?'); p != std::string::npos; p = url.find('&', p + 1))
+        if (url.compare(p + 1, key.size(), key) == 0) {
+            size_t b = p + 1 + key.size(), e = url.find_first_of("&#", b);
+            return url.substr(b, e == std::string::npos ? std::string::npos : e - b);
+        }
+    return "";
+}
+static bool is_google_search(const std::string& url) {
+    size_t a = url.find("://"); if (a == std::string::npos) return false;
+    size_t b = url.find('/', a + 3); if (b == std::string::npos) return false;
+    std::string host = url.substr(a + 3, b - a - 3);
+    if (host.compare(0, 4, "www.") == 0) host.erase(0, 4);
+    return host.compare(0, 7, "google.") == 0 && url.compare(b, 7, "/search") == 0;
+}
+
 static void build(Page* p) {
     Response r;
     if (p->url == "about:home") {
         r.url = p->url; r.type = "text/html"; r.charset = "utf-8";
-        r.body = "<title>NTBrowser</title><body style='font-family:sans-serif;margin:24px'><h1>NTBrowser 0.1</h1>"
-                 "<p>TLS 1.2 / 1.3 on Windows NT 4.0. Type an address above and press Enter.</p><ul>"
+        r.body = "<title>NTBrowser</title><body style='font-family:sans-serif;margin:24px'><h1>NTBrowser 0.3</h1>"
+                 "<p>TLS 1.2 / 1.3 on Windows NT 4.0. Type an address or search words above and press Enter.</p><ul>"
                  "<li><a href='https://example.com/'>example.com</a></li>"
                  "<li><a href='https://www.howsmyssl.com/'>TLS check: howsmyssl.com</a></li>"
                  "<li><a href='http://frogfind.com/'>FrogFind (simplified web search)</a></li></ul></body>";
+    } else if (is_google_search(p->url)) {
+        std::string q = param(p->url, "q");
+        r.url = p->url; r.type = "text/html"; r.charset = "utf-8";
+        r.body = "<title>Google</title><body style='font-family:sans-serif;margin:24px'><h2>Google Search needs JavaScript</h2>"
+                 "<p>Its scripts need a full modern browser, so Google results cannot be shown here.</p>"
+                 "<p><a href=\"" + esc(SEARCH + q) + "\">Run the same search on DuckDuckGo</a></p></body>";
     } else r = http_get(p->url);
     p->security = r.security;
     if (!r.url.empty()) p->url = r.url;
@@ -321,8 +378,17 @@ static void build(Page* p) {
         if (!r.charset.empty()) enc = get_encoding(r.charset);
     } else html = "<p>This file type cannot be displayed: " + esc(r.type) + "</p>";
     if (html.size() > 2 * 1024 * 1024) html.resize(2 * 1024 * 1024);
+    std::vector<Script::Source> scripts;
+    if (r.error.empty() && p->url != "about:home") scripts = Script::extract(html);
     p->doc = document::createFromString(estring(html, enc), p);
     p->doc->render((float)p->view_w);
+    p->script.reset(new Script(p->doc, p->url, &p->title));
+    p->script->run(scripts, [p](const std::string& src) -> std::string {
+        Response js = http_get(p->resource(src.c_str(), NULL));
+        return js.error.empty() && js.status == 200 && js.body.size() < 1024 * 1024 ? js.body : std::string();
+    });
+    p->doc->render((float)p->view_w);
+    p->loaded = true;
 }
 
 static unsigned __stdcall worker(void* a) {
@@ -341,7 +407,12 @@ static void navigate(std::string u, bool history = true) {
     while (!u.empty() && u[0] == ' ') u.erase(0, 1);
     while (!u.empty() && u.back() == ' ') u.pop_back();
     if (u.empty()) return;
-    if (u.find("://") == std::string::npos && u.compare(0, 6, "about:")) u = "https://" + u;
+    if (u.find("://") == std::string::npos && u.compare(0, 6, "about:")) {
+        // words, or anything without a dot, are a search query
+        bool query = u.find(' ') != std::string::npos ||
+                     (u.find('.') == std::string::npos && u.compare(0, 9, "localhost") != 0);
+        u = query ? SEARCH + url_encode(u) : "https://" + u;
+    }
     if (history) { g_history.resize(g_pos + 1); g_history.push_back(u); g_pos++; }
     Page* p = new Page();
     p->url = u;
@@ -390,12 +461,32 @@ static void goto_anchor(const std::string& name) {
     if (e) scroll_to(g_sx, R(e->get_placement().y));
 }
 
+static void script_changed() {
+    SetWindowTextW(g_main, widen((g_page->title.empty() ? std::string("NTBrowser") : g_page->title + " - NTBrowser").c_str()).c_str());
+    std::string m = g_page->script->message();
+    if (!m.empty()) set_status(m);
+    relayout();
+}
+
 static void follow_clicked() {
-    if (!g_page || g_page->clicked.empty()) return;
+    if (!g_page) return;
+    if (g_page->script_target) {
+        element::ptr el = g_page->script_target;
+        g_page->script_target.reset();
+        g_page->script->click(el);
+        script_changed();
+    }
+    if (g_page->clicked.empty()) return;
     std::string c = g_page->clicked; g_page->clicked.clear();
     if (c[0] == '#') { goto_anchor(c.substr(1)); return; }
+    if (c.compare(0, 11, "javascript:") == 0) { g_page->script->eval_url(url_decode(c.substr(11))); script_changed(); return; }
     std::string u = g_page->absolute(c.c_str(), NULL);
     if (u.compare(0, 7, "http://") && u.compare(0, 8, "https://")) { set_status("Unsupported link: " + u); return; }
+    // DuckDuckGo wraps every result in a redirect link: go straight to the target
+    if (u.find("duckduckgo.com/l/?") != std::string::npos) {
+        std::string target = url_decode(param(u, "uddg"));
+        if (target.compare(0, 7, "http://") == 0 || target.compare(0, 8, "https://") == 0) u = target;
+    }
     navigate(u);
 }
 
@@ -514,6 +605,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g_sx = g_sy = 0;
         relayout();
         if (!p->anchor.empty()) goto_anchor(p->anchor);
+        if (p->script && !p->script->message().empty()) set_status(p->script->message());
         return 0;
     }
     case WM_DESTROY: PostQuitMessage(0); return 0;

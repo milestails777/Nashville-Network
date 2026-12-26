@@ -18,6 +18,50 @@ IMP(i_cva, "__imp__WakeAllConditionVariable@4", cv_noop);
 IMP(i_cvs, "__imp__SleepConditionVariableCS@12", cv_sleep);
 IMP(i_gti, "__imp__GetThreadId@4", get_thread_id);
 
+static volatile LONG tick_lock;
+static DWORD tick_last;
+static ULONGLONG tick_high;
+static ULONGLONG WINAPI compat_tick_count64(void) {
+    DWORD now = GetTickCount();
+    while (InterlockedExchange(&tick_lock, 1)) Sleep(0);
+    if (now < tick_last) tick_high += (ULONGLONG)1 << 32;
+    tick_last = now;
+    ULONGLONG result = tick_high | now;
+    InterlockedExchange(&tick_lock, 0);
+    return result;
+}
+IMP(i_gtc64, "__imp__GetTickCount64@0", compat_tick_count64);
+
+typedef struct {
+    DWORD_PTR Mask;
+    WORD Group;
+    WORD Reserved[3];
+} nt4_group_affinity;
+
+static BOOL WINAPI compat_process_group_affinity(HANDLE process, USHORT *count, USHORT *groups) {
+    (void)process;
+    if (!count) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!groups || *count < 1) {
+        *count = 1;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    groups[0] = 0;
+    *count = 1;
+    return TRUE;
+}
+static BOOL WINAPI compat_thread_group_affinity(HANDLE thread, nt4_group_affinity *affinity) {
+    DWORD_PTR process_mask, system_mask;
+    (void)thread;
+    if (!affinity || !GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask)) return FALSE;
+    affinity->Mask = process_mask;
+    affinity->Group = 0;
+    affinity->Reserved[0] = affinity->Reserved[1] = affinity->Reserved[2] = 0;
+    return TRUE;
+}
+IMP(i_pga, "__imp__GetProcessGroupAffinity@12", compat_process_group_affinity);
+IMP(i_tga, "__imp__GetThreadGroupAffinity@8", compat_thread_group_affinity);
+
 /* "secure" CRT functions missing from the NT4 msvcrt */
 int my_vsnprintf_s(char *d, size_t n, size_t count, const char *f, va_list a) __asm__("_vsnprintf_s");
 int my_vsnprintf_s(char *d, size_t n, size_t count, const char *f, va_list a) {

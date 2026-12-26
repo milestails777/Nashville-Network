@@ -9,22 +9,67 @@ using namespace litehtml;
 
 static const char PRELUDE[] = R"JS(
 (function (g, url) {
-  var listeners = {}, ready = [], timers = [], cache = {};
+  var listeners = {}, ready = [], timers = [], cache = {}, classLists = {};
   function q(s) { return String(s).replace(/["\\]/g, ''); }
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function classTokens(h) { return String(__attr(h, 'class') || '').match(/\S+/g) || []; }
+  function classList(h) {
+    return classLists[h] || (classLists[h] = {
+      add: function () {
+        var current = classTokens(h);
+        for (var i = 0; i < arguments.length; i++) {
+          var token = String(arguments[i]);
+          if (current.indexOf(token) < 0) current.push(token);
+        }
+        __setattr(h, 'class', current.join(' '));
+      },
+      remove: function () {
+        var current = classTokens(h);
+        for (var i = 0; i < arguments.length; i++) {
+          var index = current.indexOf(String(arguments[i]));
+          if (index >= 0) current.splice(index, 1);
+        }
+        __setattr(h, 'class', current.join(' '));
+      },
+      contains: function (token) { return classTokens(h).indexOf(String(token)) >= 0; },
+      toggle: function (token, force) {
+        token = String(token);
+        var current = classTokens(h), index = current.indexOf(token);
+        var add = arguments.length > 1 ? !!force : index < 0;
+        if (add && index < 0) current.push(token);
+        else if (!add && index >= 0) current.splice(index, 1);
+        __setattr(h, 'class', current.join(' '));
+        return add;
+      },
+      item: function (index) { return classTokens(h)[index] || null; },
+      get length() { return classTokens(h).length; },
+      get value() { return String(__attr(h, 'class') || ''); },
+      set value(v) { __setattr(h, 'class', String(v)); },
+      toString: function () { return String(__attr(h, 'class') || ''); }
+    });
+  }
+  function Element() {}
+  Element.prototype.matches = function (s) { return all(String(s)).indexOf(this) !== -1; };
+  g.Element = Element;
   function wrap(h) {
     if (h < 0) return null;
-    return cache[h] || (cache[h] = {
+    if (cache[h]) return cache[h];
+    var el = {
       get innerHTML() { return __text(h); }, set innerHTML(v) { __html(h, String(v)); },
       get textContent() { return __text(h); }, set textContent(v) { __html(h, esc(v)); },
       get innerText() { return __text(h); }, set innerText(v) { __html(h, esc(v)); },
       getAttribute: function (n) { return __attr(h, n); },
       setAttribute: function (n, v) { __setattr(h, n, String(v)); },
       get id() { return __attr(h, 'id') || ''; },
+      get className() { return String(__attr(h, 'class') || ''); },
+      set className(v) { __setattr(h, 'class', String(v)); },
+      get classList() { return classList(h); },
       get tagName() { return __tag(h).toUpperCase(); },
       addEventListener: function (t, f) { if (t === 'click') (listeners[h] = listeners[h] || []).push(f); },
       set onclick(f) { listeners[h] = [f]; }
-    });
+    };
+    Object.setPrototypeOf(el, Element.prototype);
+    return cache[h] = el;
   }
   function one(s) { return wrap(__find(String(s))); }
   function all(s) { return __findall(String(s)).map(wrap); }

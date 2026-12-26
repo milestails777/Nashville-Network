@@ -1,12 +1,14 @@
-NTBrowser 0.1 - тестовая версия браузера для Windows NT 4.0
+Nashville Network - Browser for Windows 95/NT 4.0
 
-ЗАПУСК
-  Скопируйте ntbrowser.exe на машину с NT 4.0 и запустите. Установка не нужна.
-  Адрес можно передать параметром: ntbrowser.exe https://example.com/
+Welcome to my project called Nashville. This site is the attempt to make a browser more accessible for NT 4.0 Computers.
+For the try, we're trying to implement a new protocols into this browser to use a sites like Google even on 1996's computers.
 
-ТРЕБОВАНИЯ
-  - Windows NT 4.0 (рекомендую SP6a), настроенный TCP/IP
-  - процессор Pentium Pro / Pentium II или новее
+System Requirements
+  - Windows NT 4.0 Service Pack 6a with a new updated protocol like:
+      - Windows NT 4.0 Option Pack 
+      - Windows NT 4.0 Resource Kit
+  - Intel Pentium Pro / Pentium II or higher
+  - at least 128 MB of RAM 
   - правильные дата и время (иначе сертификаты будут отклоняться)
 
 КЛАВИШИ
